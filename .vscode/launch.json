@@ -1,0 +1,18 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Drift demo (offline)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "netcfg",
+      "cwd": "${workspaceFolder}",
+      "args": [
+        "drift",
+        "--inventory", "samples/inventory.yml",
+        "--running-dir", "samples/running",
+        "--baseline-dir", "samples/baseline"
+      ]
+    }
+  ]
+}

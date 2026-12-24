@@ -1,0 +1,11 @@
+# Inventory for the offline demo and the tests. Your real devices go in inventory/hosts.yml.
+all:
+  children:
+    eos:
+      vars:
+        netmiko_device_type: arista_eos
+      hosts:
+        core1:
+          ansible_host: 172.20.20.11
+        edge1:
+          ansible_host: 172.20.20.12

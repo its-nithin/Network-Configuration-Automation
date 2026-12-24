@@ -1,0 +1,13 @@
+# Read-only health check. Later phases run this before every change.
+- name: Pre-change checks
+  hosts: eos
+  gather_facts: false
+  tasks:
+    - name: Read device facts
+      arista.eos.eos_facts:
+        gather_subset: [min]
+
+    - name: Confirm this is the device the inventory says it is
+      ansible.builtin.assert:
+        that: ansible_facts.net_hostname == inventory_hostname
+        fail_msg: "Expected {{ inventory_hostname }}, found {{ ansible_facts.net_hostname }}"

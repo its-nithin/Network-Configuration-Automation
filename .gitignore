@@ -1,0 +1,22 @@
+# Secrets
+.env
+*.vault-pass
+*.pem
+*.key
+
+# Real device configs hold password hashes, SNMP strings and topology.
+/backups/
+/baselines/
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+dist/
+
+# Lab runtime state and licensed images
+clab-*/
+*.tar.xz

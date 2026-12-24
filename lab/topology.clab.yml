@@ -1,0 +1,22 @@
+# Two Arista cEOS switches joined by one link. Setup steps: docs/LAB.md
+# The addresses must match inventory/hosts.yml.
+name: netcfg
+
+mgmt:
+  ipv4-subnet: 172.20.20.0/24
+
+topology:
+  kinds:
+    arista_ceos:
+      image: ceos:lab
+      # containerlab replaces __clabNodeName__ with core1 or edge1.
+      startup-config: configs/__clabNodeName__.cfg
+  nodes:
+    core1:
+      kind: arista_ceos
+      mgmt-ipv4: 172.20.20.11
+    edge1:
+      kind: arista_ceos
+      mgmt-ipv4: 172.20.20.12
+  links:
+    - endpoints: ["core1:eth1", "edge1:eth1"]

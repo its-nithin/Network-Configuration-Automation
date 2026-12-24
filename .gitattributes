@@ -1,0 +1,2 @@
+# LF everywhere: CRLF breaks shell scripts in WSL and shows up as false drift.
+* text=auto eol=lf
