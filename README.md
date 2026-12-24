@@ -161,8 +161,7 @@ Hiding secrets in drift output is best effort, so check output before sharing it
 
 ## Checks on every push
 
-[The workflow](.github/workflows/checks.yml) is tested locally and has not run on GitHub yet. On every
-push and pull request it runs:
+On every push and pull request, [the workflow](.github/workflows/checks.yml) runs:
 
 - linting, and the tests on Ubuntu and Windows
 - playbook syntax, and the security rules against every generated configuration

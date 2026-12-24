@@ -97,8 +97,8 @@ Verified on four switches on 2026-12-24. In the first three tests, every switch 
 
 ## Phase 6: Automation and write-up
 
-- GitHub Actions: lint, tests, Ansible syntax check and secret scanning on every push. Written and
-  tested locally on 2026-12-24, not yet run on GitHub.
+- GitHub Actions: lint, tests, Ansible syntax check and secret scanning on every push. Done,
+  first passed on GitHub on 2026-12-24.
 - Scheduled backup, drift and compliance checks from Ubuntu, with a Windows notification when
   something is wrong. Done, verified on 2026-12-24.
 - README: architecture diagram and measured results are done.
