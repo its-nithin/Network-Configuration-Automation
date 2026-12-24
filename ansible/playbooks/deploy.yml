@@ -1,0 +1,331 @@
+# Replace the full configuration of one device, or of all of them in stages. A change that fails
+# validation undoes itself.
+#
+#   ansible-playbook ansible/playbooks/deploy.yml -e target=edge1                  preview only
+#   ansible-playbook ansible/playbooks/deploy.yml -e target=edge1 -e apply=true    deploy to one
+#   ansible-playbook ansible/playbooks/deploy.yml -e target=eos -e apply=true      staged rollout
+#
+# A rollout follows the order in inventory/hosts.yml: one device, then two, then the rest. Each
+# batch starts only if every earlier device succeeded. After fixing the cause, run it again:
+# finished devices report "No change needed".
+#
+# The switch commits with a timer and reverts by itself unless the change is confirmed in time.
+# That still works when the change cuts off our own access to the switch.
+#
+# Options:  -e commit_seconds=120    time allowed for validation
+#           -e candidate_dir=DIR     deploy DIR/<device>.cfg instead of rendering a new one
+#                                    (use a relative path: Ansible cuts values at a space)
+#           -e expect_down=Ethernet3 links this change takes out of use on purpose, separated by
+#                                    commas. Validation ignores them. Only for a single device.
+#           -e allow_erase=true      deploy although it erases settings, see "Use it with real devices"
+
+- name: Check the request
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    # On every device at once, the same interface name would hide failures of other links.
+    - name: Links can only be expected to go down on a single device
+      ansible.builtin.assert:
+        that: expect_down is not defined or target | default('') != 'eos'
+        fail_msg: "Use expect_down with one device, for example -e target=core1"
+
+    # A misspelled name would otherwise match no host, do nothing and report success.
+    - name: The target must be one known device, or eos for all of them
+      ansible.builtin.assert:
+        that:
+          - target is defined
+          - target == 'eos' or target in groups['eos']
+        fail_msg: "Name one device with -e target=edge1, or all of them with -e target=eos"
+
+- name: Deploy with automatic rollback
+  hosts: "{{ target }}"
+  order: inventory
+  serial: [1, 2, "100%"]
+  # Devices in a batch do not wait for each other. In step, a failure on one could end the run
+  # after its neighbor's change is live but before it is saved, or use up its neighbor's timer.
+  strategy: free
+  gather_facts: false
+  vars:
+    root: "{{ playbook_dir }}/../.."
+    commit_seconds: 120
+    commit_timer: "{{ '%02d:%02d:%02d' | format(seconds // 3600, seconds % 3600 // 60, seconds % 60) }}"
+    seconds: "{{ commit_seconds | int }}"
+    candidate_path: "{{ candidate_dir | default(root ~ '/rendered') | realpath }}"
+    netcfg:
+      device: ["--device", "{{ inventory_hostname }}"]
+    ignored_links: "{{ (expect_down | default('')).split(',') | map('trim') | select | list }}"
+    # Two lists, because neither command shows everything: the first has only interfaces with an IP
+    # address, the second only physical ports and port channels. They must stay apart: a port that
+    # loses its address can still be connected.
+    up_interfaces: >-
+      {{ state.stdout[0].interfaces | dict2items
+         | selectattr('value.lineProtocolStatus', 'equalto', 'up') | map(attribute='key') | sort }}
+    up_ports: >-
+      {{ state.stdout[1].interfaceStatuses | dict2items
+         | selectattr('value.lineProtocolStatus', 'equalto', 'up') | map(attribute='key') | sort }}
+    neighbors: >-
+      {{ state.stdout[2].lldpNeighbors | rejectattr('port', 'match', 'Management')
+         | rejectattr('port', 'in', ignored_links) | map(attribute='neighborDevice') | sort }}
+    peers_answer: >-
+      {{ state.stdout[3:] | select('search', '[^0-9]0% packet loss') | length == peers | length }}
+    state_commands: >-
+      {{ ['show ip interface brief | json', 'show interfaces status | json',
+          'show lldp neighbors | json']
+         + (['ping '] | product(peers, [' repeat 3']) | map('join')) }}
+    earlier_devices: >-
+      {{ ansible_play_hosts_all[:ansible_play_hosts_all.index(ansible_play_batch | first)] }}
+
+  tasks:
+    # Ansible alone would go on after a partly failed batch, and ignores unreachable devices.
+    - name: Every device in the earlier batches must have succeeded
+      ansible.builtin.assert:
+        that: hostvars[item].finished | default(false)
+        fail_msg: "Rollout stopped before {{ inventory_hostname }}, because {{ item }} did not succeed"
+        quiet: true
+      loop: "{{ earlier_devices }}"
+
+    # ---- 1. Pre-checks: nothing on the switch changes here ----
+    - name: Read device facts
+      arista.eos.eos_facts:
+        gather_subset: [min]
+
+    - name: Read pending configuration sessions
+      arista.eos.eos_command:
+        commands: [show configuration sessions detail]
+      register: sessions
+
+    - name: Right device, and no other change waiting for confirmation
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.net_hostname == inventory_hostname
+          - "'pending commit timer' not in sessions.stdout[0]"
+        fail_msg: Wrong device, or another change is still waiting for confirmation
+
+    - name: Local checks and backup
+      delegate_to: localhost
+      vars: &local
+        ansible_connection: local
+        ansible_become: false
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      block:
+        - name: The device must match its approved baseline
+          ansible.builtin.command:
+            argv: "{{ ['netcfg', 'drift'] + netcfg.device }}"
+            chdir: "{{ root }}"
+          changed_when: false
+
+        - name: Generate the new configuration
+          ansible.builtin.command:
+            argv: "{{ ['netcfg', 'render', '--output-dir', candidate_path] + netcfg.device }}"
+            chdir: "{{ root }}"
+          changed_when: false
+          when: candidate_dir is not defined
+
+        - name: The new configuration must pass the security rules
+          ansible.builtin.command:
+            argv: "{{ ['netcfg', 'compliance', '--running-dir', candidate_path] + netcfg.device }}"
+            chdir: "{{ root }}"
+          changed_when: false
+
+        - name: Back up the running configuration
+          ansible.builtin.command:
+            argv: "{{ ['netcfg', 'backup'] + netcfg.device }}"
+            chdir: "{{ root }}"
+          changed_when: false
+
+    - name: Record the state before the change
+      arista.eos.eos_command:
+        commands: "{{ state_commands }}"
+      register: state
+
+    - name: Every peer must answer before the change
+      ansible.builtin.assert:
+        that: peers_answer
+        fail_msg: "Not all of {{ peers }} answer, so validation could not tell good from bad"
+
+    - name: Links expected to go down must be up now
+      ansible.builtin.assert:
+        that: ignored_links is subset(up_interfaces + up_ports)
+        fail_msg: "Not up, or misspelled: {{ ignored_links | difference(up_interfaces + up_ports) | join(', ') }}"
+
+    - name: Remember that state
+      ansible.builtin.set_fact:
+        interfaces_before: "{{ up_interfaces | difference(ignored_links) }}"
+        ports_before: "{{ up_ports | difference(ignored_links) }}"
+        neighbors_before: "{{ neighbors }}"
+        session: "netcfg-{{ lookup('ansible.builtin.pipe', 'date +%s') }}"
+
+    # ---- 2. Load, preview, deploy, validate, confirm ----
+    - name: Change the device
+      block:
+        # Never commit in this task: after clean-config, a half-loaded session is an empty switch.
+        - name: Load the new configuration into a session
+          arista.eos.eos_command:
+            commands: >-
+              {{ ['configure session ' ~ session, 'rollback clean-config']
+                 + (lookup('ansible.builtin.file', candidate_path ~ '/' ~ inventory_hostname ~ '.cfg')
+                    .splitlines() | reject('match', '^ *(!|$)') | reject('equalto', 'end'))
+                 + ['end'] }}
+          no_log: true
+
+        - name: Compare the session with the running configuration
+          arista.eos.eos_command:
+            commands: ["show session-config named {{ session }} diffs"]
+          register: diff
+          no_log: true
+
+        - name: Hide secrets in the difference
+          ansible.builtin.command:
+            argv: [netcfg, redact]
+            stdin: "{{ diff.stdout[0] }}"
+          register: preview
+          changed_when: false
+          no_log: true
+          delegate_to: localhost
+          vars: *local
+
+        - name: Difference to be deployed
+          ansible.builtin.debug:
+            msg: "{{ preview.stdout_lines if diff.stdout[0] | trim else 'No change needed' }}"
+
+        # The whole configuration is replaced, so VLANs or routing set up by hand would be lost.
+        - name: Look for settings that would be erased
+          ansible.builtin.command:
+            argv: [netcfg, erased, --candidate, "{{ candidate_path }}/{{ inventory_hostname }}.cfg"]
+            stdin: "{{ diff.stdout[0] }}"
+          register: erased
+          changed_when: false
+          failed_when: erased.rc not in [0, 3]
+          no_log: true
+          delegate_to: localhost
+          vars: *local
+
+        - name: Settings that would be erased, because the new configuration has nothing of the kind
+          ansible.builtin.debug:
+            msg: "{{ erased.stdout_lines }}"
+          when: erased.rc == 3
+
+        - name: Discard the session when there is nothing to do or this is a preview
+          arista.eos.eos_command:
+            commands: ["configure session {{ session }} abort"]
+          when: not (diff.stdout[0] | trim) or not (apply | default(false) | bool)
+
+        - name: Count this device as finished
+          ansible.builtin.set_fact:
+            finished: true
+          when: not (diff.stdout[0] | trim) or not (apply | default(false) | bool)
+
+        - name: Stop here unless a change was approved with -e apply=true
+          ansible.builtin.meta: end_host
+          when: not (diff.stdout[0] | trim) or not (apply | default(false) | bool)
+
+        - name: Nothing may be erased without permission
+          ansible.builtin.assert:
+            that: erased.rc == 0 or allow_erase | default(false) | bool
+            fail_msg: >-
+              Nothing was changed. This would erase the settings listed above. Add them to devices/ and
+              templates/, or erase them on purpose with -e allow_erase=true.
+
+        - name: "Commit, to be reverted by the switch unless confirmed in {{ commit_timer }}"
+          arista.eos.eos_command:
+            commands: ["configure session {{ session }}", "commit timer {{ commit_timer }}"]
+
+        # An open connection survives a broken password or address, and would hide it.
+        - name: Drop the connection, so that validation has to log in again
+          ansible.builtin.meta: reset_connection
+
+        - name: Interfaces, ports, neighbors and peers must be as good as before
+          arista.eos.eos_command:
+            commands: "{{ state_commands }}"
+          register: state
+          until:
+            - state is succeeded
+            - interfaces_before is subset(up_interfaces)
+            - ports_before is subset(up_ports)
+            - neighbors_before is subset(neighbors)
+            - peers_answer
+          retries: 4
+          delay: 5
+
+        - name: Read the commit timer
+          arista.eos.eos_command:
+            commands: [show configuration sessions detail]
+          register: sessions
+
+        - name: The timer must not have run out during validation
+          ansible.builtin.assert:
+            that: "'pending commit timer: ' ~ session in sessions.stdout[0]"
+
+        - name: Confirm the change
+          arista.eos.eos_command:
+            commands: ["configure session {{ session }} commit"]
+
+        - name: Remember that the change is now permanent
+          ansible.builtin.set_fact:
+            confirmed: true
+
+        - name: The running configuration must now differ from the old baseline
+          ansible.builtin.command:
+            argv: "{{ ['netcfg', 'drift'] + netcfg.device }}"
+            chdir: "{{ root }}"
+          register: drift
+          changed_when: false
+          failed_when: drift.rc != 3
+          # The change is already confirmed, so one failed read must not look like a failed rollback.
+          until: drift.rc != 1
+          retries: 3
+          delay: 5
+          no_log: true
+          delegate_to: localhost
+          vars: *local
+
+        - name: Save the configuration, so that it survives a restart
+          arista.eos.eos_command:
+            commands: [write memory]
+
+        - name: Approve the new configuration as the baseline
+          ansible.builtin.command:
+            argv: "{{ ['netcfg', 'approve'] + netcfg.device }}"
+            chdir: "{{ root }}"
+          delegate_to: localhost
+          vars: *local
+
+        - name: Count this device as finished
+          ansible.builtin.set_fact:
+            finished: true
+
+      rescue:
+        - name: Report a change that is live but not fully recorded
+          ansible.builtin.fail:
+            msg: >-
+              The change passed validation and is live on {{ inventory_hostname }}, but it could not be
+              saved or approved as the baseline. Run "write memory" on the switch, then
+              "netcfg approve --device {{ inventory_hostname }}". Until then it refuses deployments.
+          when: confirmed | default(false)
+
+        - name: Ask the switch to discard the change now
+          arista.eos.eos_command:
+            commands: ["configure session {{ session }} abort"]
+          ignore_errors: true
+          ignore_unreachable: true
+
+        # Without contact, this waits until the switch's own timer has reverted the change.
+        - name: The switch must be back on its old configuration
+          ansible.builtin.command:
+            argv: "{{ ['netcfg', 'drift'] + netcfg.device }}"
+            chdir: "{{ root }}"
+          register: restored
+          changed_when: false
+          failed_when: false
+          until: restored.rc == 0
+          retries: "{{ seconds | int // 10 + 6 }}"
+          delay: 10
+          delegate_to: localhost
+          vars: *local
+
+        - name: Report the failed deployment
+          ansible.builtin.fail:
+            msg: >-
+              {{ 'Deployment failed and was rolled back. The old configuration is verified.'
+                 if restored.rc == 0 else
+                 'ROLLBACK NOT VERIFIED. Check ' ~ inventory_hostname ~ ' by hand now.' }}

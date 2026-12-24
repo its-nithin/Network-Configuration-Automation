@@ -5,6 +5,7 @@ description = "Network configuration backup, drift detection, compliance and saf
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "jinja2>=3.1",
     "netmiko>=4.5",
     "pyyaml>=6.0",
 ]

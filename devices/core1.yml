@@ -1,0 +1,10 @@
+interfaces:
+  - name: Ethernet1
+    description: to-edge1
+    address: 198.51.100.0/31
+  - name: Ethernet2
+    description: to-edge2
+    address: 198.51.100.2/31
+  - name: Ethernet3
+    description: to-edge3
+    address: 198.51.100.4/31

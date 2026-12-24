@@ -1,0 +1,66 @@
+# Security rules for Arista EOS. Checked by: netcfg compliance
+#
+# require   at least one line must match
+# forbid    no line may match
+# section   look only inside sections whose heading matches in full, for example
+#           'management ssh'. Without it, only unindented lines are checked.
+#
+# Patterns are regular expressions, matched against each line without its indentation.
+# EOS does not show settings that are at their default, so a rule can only test what
+# "show running-config" prints.
+rules:
+  - id: SSH-01
+    title: Idle SSH sessions close within 10 minutes
+    severity: medium
+    section: management ssh
+    require: '^idle-timeout ([1-9]|10)$'
+
+  - id: TELNET-01
+    title: Telnet is off
+    severity: high
+    section: management telnet
+    forbid: '^no shutdown$'
+
+  - id: API-01
+    title: The management API does not use unencrypted HTTP
+    severity: high
+    section: management api http-commands
+    forbid: '^protocol http( |$)'
+
+  - id: SNMP-01
+    title: No writable SNMP communities
+    severity: high
+    forbid: '^snmp-server community \S+ (.* )?rw( |$)'
+
+  - id: SNMP-02
+    title: No well-known SNMP community names
+    severity: high
+    forbid: '^snmp-server community (public|private)( |$)'
+
+  # Site-specific: put your own time server here. The samples and the NTP-01 case in
+  # tests/test_compliance.py use the same address, so change them together.
+  - id: NTP-01
+    title: The approved time server is configured
+    severity: medium
+    require: '^ntp server 192\.0\.2\.10( |$)'
+
+  - id: LOG-01
+    title: Logs are sent to a central server
+    severity: medium
+    require: '^logging host '
+
+  # The method 'none' would switch authorization off, so it does not count.
+  - id: AAA-01
+    title: Permissions are applied at login
+    severity: medium
+    require: '^aaa authorization exec default (?!.*\bnone\b)\S'
+
+  - id: PWD-01
+    title: No accounts without a password
+    severity: high
+    forbid: '^(username \S+|aaa root) (.* )?nopassword( |$)'
+
+  - id: PWD-02
+    title: No login passwords stored as plain text or MD5
+    severity: high
+    forbid: '^((username \S+|aaa root) (.* )?secret|enable (password|secret)) (0|5) '

@@ -1,0 +1,15 @@
+# Values shared by every device. A device's own file overrides these.
+management_interface: Management0
+management_prefix_length: 24
+ssh_idle_timeout: 10
+
+users:
+  - name: admin
+    privilege: 15
+    role: network-admin
+    # Name of the environment variable holding the SHA-512 password hash.
+    # Never put the hash itself here: this file is in git.
+    secret_env: NETCFG_ADMIN_SECRET_HASH
+
+logging_hosts: [192.0.2.20]
+ntp_servers: [192.0.2.10]

@@ -1,0 +1,4 @@
+interfaces:
+  - name: Ethernet1
+    description: to-core1
+    address: 198.51.100.5/31

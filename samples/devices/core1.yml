@@ -1,0 +1,4 @@
+interfaces:
+  - name: Ethernet1
+    description: to-edge1
+    address: 198.51.100.0/31
